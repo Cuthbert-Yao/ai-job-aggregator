@@ -1,0 +1,409 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  ExternalLink,
+  KeyRound,
+  Loader2,
+  RefreshCw,
+  Trash2,
+} from "lucide-react";
+import { Sidebar } from "@/components/Sidebar";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { api, ApiError } from "@/lib/api";
+import type { AIStatus, ModelCatalog, ProviderPreset } from "@/types";
+
+const FALLBACK_PRESETS: ProviderPreset[] = [
+  {
+    id: "opencode-zen",
+    label: "OpenCode Zen (free)",
+    base_url: "https://opencode.ai/zen/v1",
+    model: "deepseek-v4.1-flash-free",
+    free: true,
+    note: "Free model ids end with -free and need a key from opencode.ai/auth.",
+    docs: "https://opencode.ai/docs/zen/",
+  },
+  { id: "openai", label: "OpenAI", base_url: "https://api.openai.com/v1", model: "gpt-4o-mini", free: false },
+  { id: "deepseek", label: "DeepSeek", base_url: "https://api.deepseek.com/v1", model: "deepseek-chat", free: false },
+  { id: "moonshot", label: "Moonshot", base_url: "https://api.moonshot.cn/v1", model: "moonshot-v1-8k", free: false },
+];
+
+function formatContext(value?: number | null): string | null {
+  if (!value) return null;
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(value % 1_000_000 === 0 ? 0 : 1)}M`;
+  return `${Math.round(value / 1000)}k`;
+}
+
+export default function SettingsPage() {
+  const [status, setStatus] = useState<AIStatus | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [presets, setPresets] = useState<ProviderPreset[]>(FALLBACK_PRESETS);
+  const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [apiKey, setApiKey] = useState("");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [model, setModel] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [message, setMessage] = useState<{ type: "ok" | "error"; text: string } | null>(null);
+  const lastFetchedUrl = useRef<string>("");
+
+  const applyStatus = (next: AIStatus) => {
+    setStatus(next);
+    setBaseUrl(next.base_url);
+    setModel(next.model);
+  };
+
+  const loadModels = useCallback(async (url: string, refresh = false) => {
+    const target = url.trim();
+    if (!target) return;
+    setModelsLoading(true);
+    try {
+      const result = await api.ai.models(target, refresh);
+      setCatalog(result);
+      lastFetchedUrl.current = target;
+    } catch (err) {
+      setCatalog({
+        base_url: target,
+        models: [],
+        source: "fallback",
+        error: err instanceof ApiError ? err.message : "Unable to load the model list",
+      });
+    } finally {
+      setModelsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [current, presetList] = await Promise.all([
+          api.ai.status(),
+          api.ai.providers().catch(() => FALLBACK_PRESETS),
+        ]);
+        if (cancelled) return;
+        if (presetList.length > 0) setPresets(presetList);
+        applyStatus(current);
+
+        // Fresh install (nothing saved yet): point the form at the free Zen
+        // routes instead of an OpenAI account the user may not have.
+        const untouched =
+          !current.configured &&
+          current.base_url.replace(/\/$/, "") === "https://api.openai.com/v1" &&
+          current.model === "gpt-4o-mini";
+        const zen = presetList.find((preset) => preset.id === "opencode-zen");
+        if (untouched && zen) {
+          setBaseUrl(zen.base_url);
+          setModel(zen.model);
+          void loadModels(zen.base_url);
+        } else {
+          void loadModels(current.base_url);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setMessage({
+            type: "error",
+            text: err instanceof ApiError ? err.message : "Unable to load the AI configuration",
+          });
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [loadModels]);
+
+  // Reload the catalogue when the base URL settles on a new value.
+  useEffect(() => {
+    if (loading || !baseUrl) return;
+    const target = baseUrl.trim();
+    if (target === lastFetchedUrl.current) return;
+    const timer = setTimeout(() => void loadModels(target), 700);
+    return () => clearTimeout(timer);
+  }, [baseUrl, loading, loadModels]);
+
+  const activePreset = useMemo(
+    () => presets.find((preset) => preset.base_url.replace(/\/$/, "") === baseUrl.trim().replace(/\/$/, "")),
+    [presets, baseUrl]
+  );
+
+  const options = catalog?.models ?? [];
+  const freeCount = options.filter((item) => item.free).length;
+
+  const handleSave = useCallback(async () => {
+    setSaving(true);
+    setMessage(null);
+    try {
+      const payload: { api_key?: string; base_url?: string; model?: string } = {
+        base_url: baseUrl.trim(),
+        model: model.trim(),
+      };
+      if (apiKey.trim()) payload.api_key = apiKey.trim();
+      const next = await api.ai.saveConfig(payload);
+      applyStatus(next);
+      setApiKey("");
+      setMessage({ type: "ok", text: `Configuration saved, active model ${next.model}` });
+    } catch (err) {
+      setMessage({
+        type: "error",
+        text: err instanceof ApiError ? err.message : "Save failed",
+      });
+    } finally {
+      setSaving(false);
+    }
+  }, [apiKey, baseUrl, model]);
+
+  const handleTest = useCallback(async () => {
+    setTesting(true);
+    setMessage(null);
+    try {
+      const result = await api.ai.test();
+      setMessage({ type: "ok", text: `Connection OK, ${result.model} responded` });
+    } catch (err) {
+      setMessage({
+        type: "error",
+        text: err instanceof ApiError ? err.message : "Connection test failed",
+      });
+    } finally {
+      setTesting(false);
+    }
+  }, []);
+
+  const handleClear = useCallback(async () => {
+    setSaving(true);
+    setMessage(null);
+    try {
+      const next = await api.ai.clearConfig();
+      applyStatus(next);
+      setApiKey("");
+      setMessage({ type: "ok", text: "API key deleted, AI matching is now disabled" });
+    } catch (err) {
+      setMessage({
+        type: "error",
+        text: err instanceof ApiError ? err.message : "Delete failed",
+      });
+    } finally {
+      setSaving(false);
+    }
+  }, []);
+
+  const configured = status?.configured ?? false;
+
+  return (
+    <div className="flex min-h-screen">
+      <Sidebar />
+      <main className="flex-1 ml-64 p-8">
+        <div className="max-w-3xl mx-auto">
+          <div className="mb-8">
+            <h1 className="text-3xl font-bold mb-2">Settings</h1>
+            <p className="text-muted-foreground">
+              AI matching needs an API key for an OpenAI-compatible endpoint. The key is stored in the backend database and only ever returned masked.
+            </p>
+          </div>
+
+          <Card className="mb-6">
+            <CardHeader className="flex flex-row items-center justify-between">
+              <CardTitle className="text-base flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-primary" />
+                AI provider
+              </CardTitle>
+              {loading ? null : configured ? (
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-600">
+                  <CheckCircle2 className="w-4 h-4" />
+                  Configured {status?.key_hint}
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-600">
+                  <AlertCircle className="w-4 h-4" />
+                  No API configured
+                </span>
+              )}
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div>
+                <label className="text-sm font-medium">API Key</label>
+                <input
+                  type="password"
+                  value={apiKey}
+                  onChange={(event) => setApiKey(event.target.value)}
+                  placeholder={configured ? "Saved — leave blank to keep it" : "Paste a key (OpenCode Zen / OpenAI / DeepSeek)"}
+                  autoComplete="off"
+                  className="mt-1.5 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                />
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Stored only in the local database, never written to code or returned to the browser.
+                  {activePreset?.docs && (
+                    <a
+                      href={activePreset.docs}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="ml-1 inline-flex items-center gap-0.5 text-primary hover:underline"
+                    >
+                      Get a key
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </p>
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="text-sm font-medium">Base URL</label>
+                  <input
+                    value={baseUrl}
+                    onChange={(event) => setBaseUrl(event.target.value)}
+                    placeholder="https://opencode.ai/zen/v1"
+                    className="mt-1.5 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between">
+                    <label className="text-sm font-medium">Model</label>
+                    <button
+                      type="button"
+                      onClick={() => void loadModels(baseUrl, true)}
+                      disabled={modelsLoading}
+                      className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${modelsLoading ? "animate-spin" : ""}`} />
+                      {options.length > 0 ? `${options.length} available` : "Refresh list"}
+                    </button>
+                  </div>
+                  <input
+                    list="ai-model-options"
+                    value={model}
+                    onChange={(event) => setModel(event.target.value)}
+                    placeholder="deepseek-v4.1-flash-free"
+                    className="mt-1.5 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                  />
+                  <datalist id="ai-model-options">
+                    {options.map((item) => {
+                      const ctx = formatContext(item.context);
+                      const suffix = [item.free ? "free" : null, ctx ? `${ctx} ctx` : null]
+                        .filter(Boolean)
+                        .join(" · ");
+                      return (
+                        <option key={item.id} value={item.id}>
+                          {suffix ? `${item.name} (${suffix})` : item.name}
+                        </option>
+                      );
+                    })}
+                  </datalist>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {modelsLoading
+                      ? "Loading model list…"
+                      : catalog?.source === "live"
+                        ? `${options.length} models from the provider${freeCount ? `, ${freeCount} free` : ""}`
+                        : "Using the built-in list (this endpoint exposes no model catalogue)"}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {presets.map((preset) => {
+                  const active = activePreset?.id === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        setBaseUrl(preset.base_url);
+                        setModel(preset.model);
+                      }}
+                      className={`rounded-full border px-3 py-1 text-xs transition-colors ${
+                        active
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-border text-muted-foreground hover:bg-accent"
+                      }`}
+                    >
+                      {preset.label}
+                      {preset.free && (
+                        <span className={active ? "ml-1 opacity-80" : "ml-1 text-emerald-600"}>FREE</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {activePreset?.note && (
+                <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-800">
+                  {activePreset.note}
+                </div>
+              )}
+
+              {message && (
+                <div
+                  className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-sm ${
+                    message.type === "ok"
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                      : "border-red-200 bg-red-50 text-red-700"
+                  }`}
+                >
+                  {message.type === "ok" ? (
+                    <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+                  )}
+                  <span>{message.text}</span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-2 pt-1">
+                <Button onClick={handleSave} disabled={saving || loading} className="h-10">
+                  {saving ? (
+                    <>
+                      <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                      Saving…
+                    </>
+                  ) : (
+                    "Save configuration"
+                  )}
+                </Button>
+                <Button
+                  onClick={handleTest}
+                  disabled={testing || !configured}
+                  className="h-10 bg-transparent text-foreground border border-border hover:bg-accent"
+                >
+                  {testing ? (
+                    <>
+                      <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                      Testing…
+                    </>
+                  ) : (
+                    "Test connection"
+                  )}
+                </Button>
+                <Button
+                  onClick={handleClear}
+                  disabled={saving || !configured}
+                  className="h-10 bg-transparent text-red-600 border border-red-200 hover:bg-red-50"
+                >
+                  <Trash2 className="w-4 h-4 mr-2" />
+                  Delete key
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">How it works</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-2 text-sm text-muted-foreground">
+              <p>1. Paste your resume on a job detail page and click “Run match”.</p>
+              <p>2. The backend sends the job description and your resume to the model you configured and demands strict JSON.</p>
+              <p>3. Results are stored in the ai_analyses table, so reopening the page reads the previous run.</p>
+              <p>4. Without a key the detail page shows “No API configured” instead of inventing a score.</p>
+            </CardContent>
+          </Card>
+        </div>
+      </main>
+    </div>
+  );
+}
