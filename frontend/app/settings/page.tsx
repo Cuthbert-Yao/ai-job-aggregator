@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
   ExternalLink,
   KeyRound,
   Loader2,
@@ -49,7 +50,10 @@ export default function SettingsPage() {
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [message, setMessage] = useState<{ type: "ok" | "error"; text: string } | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [query, setQuery] = useState("");
   const lastFetchedUrl = useRef<string>("");
+  const pickerRef = useRef<HTMLDivElement>(null);
 
   const applyStatus = (next: AIStatus) => {
     setStatus(next);
@@ -135,6 +139,33 @@ export default function SettingsPage() {
 
   const options = catalog?.models ?? [];
   const freeCount = options.filter((item) => item.free).length;
+
+  const filteredOptions = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return options;
+    return options.filter((item) =>
+      `${item.id} ${item.name || ""}`.toLowerCase().includes(needle)
+    );
+  }, [options, query]);
+
+  // Close the model picker on outside click or Escape.
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (pickerRef.current && !pickerRef.current.contains(event.target as Node)) {
+        setPickerOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPickerOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [pickerOpen]);
 
   const handleSave = useCallback(async () => {
     setSaving(true);
@@ -275,26 +306,89 @@ export default function SettingsPage() {
                       {options.length > 0 ? `${options.length} available` : "Refresh list"}
                     </button>
                   </div>
-                  <input
-                    list="ai-model-options"
-                    value={model}
-                    onChange={(event) => setModel(event.target.value)}
-                    placeholder="deepseek-v4.1-flash-free"
-                    className="mt-1.5 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
-                  />
-                  <datalist id="ai-model-options">
-                    {options.map((item) => {
-                      const ctx = formatContext(item.context);
-                      const suffix = [item.free ? "free" : null, ctx ? `${ctx} ctx` : null]
-                        .filter(Boolean)
-                        .join(" · ");
-                      return (
-                        <option key={item.id} value={item.id}>
-                          {suffix ? `${item.name} (${suffix})` : item.name}
-                        </option>
-                      );
-                    })}
-                  </datalist>
+                  <div ref={pickerRef} className="relative mt-1.5">
+                    <div className="flex gap-1.5">
+                      <input
+                        value={model}
+                        onChange={(event) => setModel(event.target.value)}
+                        placeholder="deepseek-v4.1-flash-free"
+                        autoComplete="off"
+                        className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPickerOpen((open) => !open);
+                          setQuery("");
+                        }}
+                        disabled={options.length === 0}
+                        aria-label="Browse models"
+                        className="inline-flex shrink-0 items-center justify-center rounded-md border border-border px-2 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+                      >
+                        <ChevronDown
+                          className={`h-4 w-4 transition-transform ${pickerOpen ? "rotate-180" : ""}`}
+                        />
+                      </button>
+                    </div>
+
+                    {pickerOpen && (
+                      <div className="absolute right-0 z-50 mt-1 w-full min-w-[320px] overflow-hidden rounded-md border border-border bg-background shadow-xl">
+                        <div className="border-b border-border p-2">
+                          <input
+                            autoFocus
+                            value={query}
+                            onChange={(event) => setQuery(event.target.value)}
+                            placeholder={`Search ${options.length} models…`}
+                            className="w-full rounded border border-input bg-background px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                          />
+                        </div>
+                        <ul className="max-h-64 overflow-y-auto py-1">
+                          {filteredOptions.length === 0 && (
+                            <li className="px-3 py-3 text-xs text-muted-foreground">
+                              No model matches “{query}”. You can still type the id manually.
+                            </li>
+                          )}
+                          {filteredOptions.map((item) => {
+                            const ctx = formatContext(item.context);
+                            const active = item.id === model;
+                            return (
+                              <li key={item.id}>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setModel(item.id);
+                                    setPickerOpen(false);
+                                  }}
+                                  className={`flex w-full items-start justify-between gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-accent ${
+                                    active ? "bg-accent/60" : ""
+                                  }`}
+                                >
+                                  <span className="min-w-0">
+                                    <span className="block truncate font-medium">
+                                      {item.name || item.id}
+                                    </span>
+                                    <span className="block truncate text-xs text-muted-foreground">
+                                      {item.id}
+                                      {ctx ? ` · ${ctx} ctx` : ""}
+                                    </span>
+                                  </span>
+                                  {item.free && (
+                                    <span className="mt-0.5 shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-600">
+                                      FREE
+                                    </span>
+                                  )}
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                        <div className="border-t border-border px-3 py-1.5 text-[11px] text-muted-foreground">
+                          {filteredOptions.length} of {options.length} models
+                          {freeCount ? ` · ${freeCount} free` : ""}
+                        </div>
+                      </div>
+                    )}
+                  </div>
                   <p className="mt-1 text-xs text-muted-foreground">
                     {modelsLoading
                       ? "Loading model list…"
