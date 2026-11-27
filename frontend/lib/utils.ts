@@ -57,6 +57,10 @@ export function formatDate(value?: string | null): string {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
+    // Pin the zone: scraped timestamps have no offset, so rendering them in the
+    // server's zone (often UTC) and the browser's zone (NZ) can differ by a day
+    // and break hydration.
+    timeZone: "Pacific/Auckland",
   });
 }
 

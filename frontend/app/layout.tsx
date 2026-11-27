@@ -15,8 +15,11 @@ export default function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  // suppressHydrationWarning on <html>: browser extensions (translation, theme,
+  // ad blockers) inject attributes such as class="trancy-zh-CN" before React
+  // hydrates. That is not a bug in this app, so we silence just this element.
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
       <body
         className={cn("min-h-screen bg-background font-sans antialiased", inter.className)}
       >

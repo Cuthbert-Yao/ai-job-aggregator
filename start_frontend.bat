@@ -1,20 +1,31 @@
 @echo off
+setlocal
+cd /d "%~dp0frontend"
+
 echo ========================================
-echo Starting AI Job Aggregator Frontend
+echo AI Job Aggregator - Frontend
 echo ========================================
 echo.
 
-cd frontend
-
-if not exist node_modules (
-    echo Installing dependencies...
+if not exist "node_modules" (
+    echo [setup] Installing npm packages, this takes a few minutes...
     call npm install
+    if errorlevel 1 (
+        echo [error] npm install failed.
+        pause
+        exit /b 1
+    )
 )
 
 echo.
 echo ========================================
-echo Starting Next.js server on http://localhost:3000
+echo Frontend: http://localhost:3000
+echo Press Ctrl+C to stop.
 echo ========================================
 echo.
 
-npm run dev
+call npm run dev
+
+echo.
+echo Frontend stopped.
+pause

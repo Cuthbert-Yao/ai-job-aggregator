@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 from urllib.parse import quote
@@ -114,18 +115,23 @@ class SjsScraper(BaseScraper):
             url,
         ]
         try:
-            process = await asyncio.create_subprocess_exec(
-                *args,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
+            # Deliberately not asyncio.create_subprocess_exec: on Windows that
+            # needs a ProactorEventLoop, and `uvicorn --reload` swaps in a
+            # SelectorEventLoop whose _make_subprocess_transport raises
+            # NotImplementedError. A blocking call on a worker thread works on
+            # either loop and still keeps the event loop free.
+            result = await asyncio.to_thread(
+                subprocess.run,
+                args,
+                capture_output=True,
+                timeout=90,
             )
-            stdout, _ = await asyncio.wait_for(process.communicate(), timeout=60)
-        except asyncio.TimeoutError as exc:
+        except subprocess.TimeoutExpired as exc:
             raise ScraperError(self.source, "Browser render timed out") from exc
         except OSError as exc:
             raise ScraperError(self.source, f"Unable to start the browser: {exc}") from exc
 
-        html = stdout.decode("utf-8", errors="ignore")
+        html = (result.stdout or b"").decode("utf-8", errors="ignore")
         if len(html) < 20_000:
             raise ScraperError(self.source, "Page did not render fully (blocked or network timeout)")
         return html
